@@ -213,8 +213,10 @@ int rawhid_open(int max, int vid, int pid, int usage_page, int usage)
 		h = CreateFile(details->DevicePath, GENERIC_READ|GENERIC_WRITE,
 			FILE_SHARE_READ|FILE_SHARE_WRITE, NULL,
 			OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-		free(details);
-		if (h == INVALID_HANDLE_VALUE) continue;
+		if (h == INVALID_HANDLE_VALUE) {
+			free(details);
+			continue;
+		}
 		attrib.Size = sizeof(HIDD_ATTRIBUTES);
 		ret = HidD_GetAttributes(h, &attrib);
 		//printf("vid: %4x\n", attrib.VendorID);
@@ -222,6 +224,7 @@ int rawhid_open(int max, int vid, int pid, int usage_page, int usage)
 		  (pid > 0 && attrib.ProductID != pid) ||
 		  !HidD_GetPreparsedData(h, &hid_data)) {
 			CloseHandle(h);
+			free(details);
 			continue;
 		}
 		if (!HidP_GetCaps(hid_data, &capabilities) ||
@@ -229,9 +232,22 @@ int rawhid_open(int max, int vid, int pid, int usage_page, int usage)
 		  (usage > 0 && capabilities.Usage != usage)) {
 			HidD_FreePreparsedData(hid_data);
 			CloseHandle(h);
+			free(details);
 			continue;
 		}
 		HidD_FreePreparsedData(hid_data);
+		// This is the device. Open it again without sharing, so no other
+		// program can send it commands or read its replies (passwords
+		// included) while this one has it open. The first open shares
+		// the device, so looking through every HID device never gets in
+		// another program's way. If another program already has this one
+		// open, the exclusive open fails and the device counts as not
+		// found until it is free.
+		CloseHandle(h);
+		h = CreateFile(details->DevicePath, GENERIC_READ|GENERIC_WRITE,
+			0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+		free(details);
+		if (h == INVALID_HANDLE_VALUE) continue;
 		hid = (struct hid_struct *)malloc(sizeof(struct hid_struct));
 		if (!hid) {
 			CloseHandle(h);
