@@ -15,6 +15,8 @@ static int g_opening_connection = 0;
 static int g_emulating = 0;
 static IOHIDManagerRef hid_manager = NULL;
 static IOHIDDeviceRef g_hid_dev = NULL;
+// How g_hid_dev was opened, so it is closed the same way.
+static IOOptionBits g_hid_open_options = kIOHIDOptionsTypeNone;
 
 static struct send_message_req *g_tail_message = NULL;
 static struct send_message_req *g_head_message = NULL;
@@ -121,7 +123,7 @@ static void handle_command(int command, void *p)
 	case SIGNETDEV_CMD_CLOSE:
 		g_opening_connection = 0;
 		if (g_hid_dev != NULL) {
-			IOHIDDeviceClose(g_hid_dev, kIOHIDOptionsTypeNone);
+			IOHIDDeviceClose(g_hid_dev, g_hid_open_options);
 			CFRelease((CFTypeRef)g_hid_dev);
 			g_hid_dev = NULL;
 		}
@@ -256,7 +258,19 @@ static u8 g_input_buffer[1024];
 
 static int open_device(IOHIDDeviceRef dev)
 {
-	if (IOHIDDeviceOpen(dev, kIOHIDOptionsTypeNone) != kIOReturnSuccess) return 0;
+	// Open the Signet for this app alone (like hidapi does by default),
+	// so no other program can send it commands or read its replies while
+	// the app has it. The HID manager opened every matching device
+	// shared, so that open is closed first. If macOS refuses exclusive
+	// access, fall back to a shared open rather than lose the device.
+	IOHIDDeviceClose(dev, kIOHIDOptionsTypeNone);
+	if (IOHIDDeviceOpen(dev, kIOHIDOptionsTypeSeizeDevice) == kIOReturnSuccess) {
+		g_hid_open_options = kIOHIDOptionsTypeSeizeDevice;
+	} else if (IOHIDDeviceOpen(dev, kIOHIDOptionsTypeNone) == kIOReturnSuccess) {
+		g_hid_open_options = kIOHIDOptionsTypeNone;
+	} else {
+		return 0;
+	}
 
 	IOHIDDeviceScheduleWithRunLoop(dev, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 	IOHIDDeviceRegisterInputReportCallback(dev, g_input_buffer, sizeof(g_input_buffer),
