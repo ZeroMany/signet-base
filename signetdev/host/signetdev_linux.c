@@ -298,34 +298,44 @@ static void raw_hid_io_iter()
 	while (!raw_hid_io(conn));
 }
 
+//
+// Something changed in /dev: see if the Signet was plugged in.
+//
+// Newer versions of udev make the "signet" link under a temporary name and
+// then rename it, so it shows up as IN_MOVED_TO instead of IN_CREATE. The
+// link can also be there before this user is given access to the device
+// behind it. That shows up as IN_ATTRIB on the device ("hidraw3"), so it's
+// worth another try then.
+//
 static void inotify_fd_readable()
 {
-	while (g_opening_connection) {
-		u8 buf[4096];
-		int rc = read(g_inotify_fd, buf, 4096);
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	int attempt_open = 0;
+	while (1) {
+		//The events are edge triggered: read until there are none left
+		ssize_t rc = read(g_inotify_fd, buf, sizeof(buf));
 		if (rc == -1 && errno == EINTR)
+			continue;
+		if (rc <= 0)
 			break;
-		if (rc == -1)
-			break;
-		int idx = 0;
+		ssize_t idx = 0;
 		while (idx < rc) {
 			struct inotify_event *ev = (struct inotify_event *)(buf + idx);
-			int attempt_open = 0;
-			if (!strcmp(ev->name, "signet")) {
+			if (ev->mask & IN_Q_OVERFLOW) {
 				attempt_open = 1;
-			} else if (!strcmp(ev->name, "signet-hc")) {
+			} else if (ev->len && (!strcmp(ev->name, "signet") ||
+				   !strcmp(ev->name, "signet-hc") ||
+				   ((ev->mask & IN_ATTRIB) && !strncmp(ev->name, "hidraw", 6)))) {
 				attempt_open = 1;
-			}
-			if (attempt_open) {
-				g_device_type = attempt_open_connection();
-				if (g_device_type != SIGNETDEV_DEVICE_NONE) {
-					g_device_opened_cb(g_device_type, g_device_opened_cb_param);
-					break;
-				}
 			}
 			idx += sizeof(struct inotify_event) + ev->len;
 		}
-		break;
+	}
+	if (attempt_open && g_opening_connection) {
+		g_device_type = attempt_open_connection();
+		if (g_device_type != SIGNETDEV_DEVICE_NONE) {
+			g_device_opened_cb(g_device_type, g_device_opened_cb_param);
+		}
 	}
 }
 
@@ -354,7 +364,7 @@ void *transaction_thread(void *arg)
 	struct epoll_event events[8];
 
 	g_inotify_fd = inotify_init1(O_NONBLOCK);
-	inotify_add_watch(g_inotify_fd, "/dev", IN_CREATE | IN_DELETE);
+	inotify_add_watch(g_inotify_fd, "/dev", IN_CREATE | IN_MOVED_TO | IN_ATTRIB);
 	ev_inotify.events = EPOLLIN | EPOLLET;
 	ev_inotify.data.fd = g_inotify_fd;
 	rc = epoll_ctl(g_poll_fd, EPOLL_CTL_ADD, g_inotify_fd, &ev_inotify);
